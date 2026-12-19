@@ -13,7 +13,7 @@ name: build-windows
       - 'laf/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
-      - '.github/workflows/build-windows.yml'
+      - '.github/workflows/build-win.yml'
 
   pull_request:
     paths:
@@ -50,20 +50,12 @@ permissions:
 jobs:
   windows:
     name: Windows ${{ matrix.ui }} (${{ inputs.build_type || 'RelWithDebInfo' }})
-
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.ui == 'both' ||
-      inputs.ui == matrix.ui
-
     runs-on: windows-latest
 
     strategy:
       fail-fast: false
       matrix:
-        ui:
-          - gui
-          - cli
+        ui: ${{ inputs.ui == 'gui' && fromJSON('["gui"]') || inputs.ui == 'cli' && fromJSON('["cli"]') || fromJSON('["gui","cli"]') }}
 
     env:
       BUILD_TYPE: ${{ inputs.build_type || 'RelWithDebInfo' }}
