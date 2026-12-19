@@ -1,21 +1,27 @@
+
 name: build-windows
 
-on:
+'on':
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
     paths:
       - 'src/**'
       - 'laf/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
       - '.github/workflows/build-windows.yml'
-    tags: ['v*']
+
   pull_request:
     paths:
       - 'src/**'
       - 'laf/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
+
   workflow_dispatch:
     inputs:
       build_type:
@@ -27,6 +33,7 @@ on:
           - RelWithDebInfo
           - Release
           - Debug
+
       ui:
         description: 'Build variant'
         required: true
@@ -42,19 +49,24 @@ permissions:
 
 jobs:
   windows:
-    name: Windows ${{ matrix.ui }} (${{ github.event.inputs.build_type || 'RelWithDebInfo' }})
+    name: Windows ${{ matrix.ui }} (${{ inputs.build_type || 'RelWithDebInfo' }})
+
     if: >-
-      github.event_name != 'workflow_dispatch'
-      || github.event.inputs.ui == 'both'
-      || github.event.inputs.ui == matrix.ui
+      github.event_name != 'workflow_dispatch' ||
+      inputs.ui == 'both' ||
+      inputs.ui == matrix.ui
+
     runs-on: windows-latest
+
     strategy:
       fail-fast: false
       matrix:
-        ui: [gui, cli]
+        ui:
+          - gui
+          - cli
 
     env:
-      BUILD_TYPE: ${{ github.event.inputs.build_type || 'RelWithDebInfo' }}
+      BUILD_TYPE: ${{ inputs.build_type || 'RelWithDebInfo' }}
 
     steps:
       - name: Checkout repository with submodules
@@ -64,7 +76,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install zip/unzip tools
-        run: choco install --no-progress unzip zip
+        run: choco install --no-progress unzip zip -y
 
       - name: Download Skia (GUI only)
         if: matrix.ui == 'gui'
@@ -72,10 +84,13 @@ jobs:
         run: |
           set -e
           cd laf
+
           SKIA_URL=$(bash misc/skia-url.sh)
           echo "Downloading Skia from $SKIA_URL"
-          curl -L -o skia.zip "$SKIA_URL"
+
+          curl -fL -o skia.zip "$SKIA_URL"
           unzip -q skia.zip
+
           echo "SKIA_DIR=$PWD/skia/out/release" >> "$GITHUB_ENV"
 
       - name: Setup MSVC x64 environment
@@ -94,7 +109,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$PWD/install" \
             -DLAF_BACKEND=skia \
             -DSKIA_DIR="$SKIA_DIR" \
-            -DSKIA_LIBRARY_DIR="$SKIA_DIR/out/release" \
+            -DSKIA_LIBRARY_DIR="$SKIA_DIR" \
             -DENABLE_UI=ON \
             -DASEprite_AUTO_UPDATE=OFF
 
@@ -121,10 +136,13 @@ jobs:
         shell: bash
         run: |
           set -e
+
           ARTIFACT_NAME="Aseprite-windows-x64-${{ matrix.ui }}"
+
           cd install
           zip -r "../${ARTIFACT_NAME}.zip" .
           cd ..
+
           ls -lh "${ARTIFACT_NAME}.zip"
 
       - name: Upload artifact
@@ -134,7 +152,7 @@ jobs:
           path: Aseprite-windows-x64-${{ matrix.ui }}.zip
           retention-days: 30
 
-      - name: Create/Update GitHub Release (on tag push)
+      - name: Create/Update GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
