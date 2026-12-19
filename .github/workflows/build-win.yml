@@ -1,19 +1,11 @@
 
 name: build-windows
 
-'on':
+on:
+  # No branches/tags/paths filters here:
+  # GitHub does not allow combining branches and tags filters,
+  # and tag pushes do not work with paths filters.
   push:
-    branches:
-      - main
-      - master
-    tags:
-      - 'v*'
-    paths:
-      - 'src/**'
-      - 'laf/**'
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - '.github/workflows/build-win.yml'
 
   pull_request:
     paths:
@@ -21,13 +13,14 @@ name: build-windows
       - 'laf/**'
       - 'CMakeLists.txt'
       - 'cmake/**'
+      - '.github/workflows/build-win.yml'
 
   workflow_dispatch:
     inputs:
       build_type:
-        description: 'Build type'
+        description: Build configuration
         required: true
-        default: 'RelWithDebInfo'
+        default: RelWithDebInfo
         type: choice
         options:
           - RelWithDebInfo
@@ -35,9 +28,9 @@ name: build-windows
           - Debug
 
       ui:
-        description: 'Build variant'
+        description: Build variant
         required: true
-        default: 'both'
+        default: both
         type: choice
         options:
           - both
@@ -49,7 +42,7 @@ permissions:
 
 jobs:
   windows:
-    name: Windows ${{ matrix.ui }} (${{ inputs.build_type || 'RelWithDebInfo' }})
+    name: Windows ${{ matrix.ui }} - ${{ inputs.build_type || 'RelWithDebInfo' }}
     runs-on: windows-latest
 
     strategy:
@@ -61,93 +54,167 @@ jobs:
       BUILD_TYPE: ${{ inputs.build_type || 'RelWithDebInfo' }}
 
     steps:
-      - name: Checkout repository with submodules
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Install zip/unzip tools
-        run: choco install --no-progress unzip zip -y
-
-      - name: Download Skia (GUI only)
-        if: matrix.ui == 'gui'
-        shell: bash
+      - name: Install packaging tools
+        shell: pwsh
         run: |
-          set -e
-          cd laf
+          choco install --no-progress unzip zip -y
 
-          SKIA_URL=$(bash misc/skia-url.sh)
-          echo "Downloading Skia from $SKIA_URL"
+      - name: Setup Ninja
+        uses: aseprite/get-ninja@main
 
-          curl -fL -o skia.zip "$SKIA_URL"
-          unzip -q skia.zip
-
-          echo "SKIA_DIR=$PWD/skia/out/release" >> "$GITHUB_ENV"
-
-      - name: Setup MSVC x64 environment
+      - name: Setup MSVC
         uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: x64
 
-      - name: Configure CMake (GUI)
+      # Download the matching prebuilt Skia package.
+      - name: Download Skia
         if: matrix.ui == 'gui'
         shell: bash
         run: |
-          cmake -G Ninja \
-            -S . \
-            -B build \
+          set -euo pipefail
+
+          if [ "$BUILD_TYPE" = "Debug" ]; then
+            SKIA_BUILD="Debug"
+            SKIA_CONFIG="Debug-x64"
+          else
+            SKIA_BUILD="Release"
+            SKIA_CONFIG="Release-x64"
+          fi
+
+          SKIA_ROOT="$GITHUB_WORKSPACE/skia"
+          mkdir -p "$SKIA_ROOT"
+
+          SKIA_URL=$(bash laf/misc/skia-url.sh "$SKIA_BUILD" | xargs)
+
+          if [ -z "$SKIA_URL" ]; then
+            echo "::error::Could not determine Skia download URL"
+            exit 1
+          fi
+
+          echo "Skia URL: $SKIA_URL"
+
+          SKIA_ARCHIVE="$SKIA_ROOT/$(basename "$SKIA_URL")"
+
+          curl --fail --location --retry 3 \
+            "$SKIA_URL" \
+            -o "$SKIA_ARCHIVE"
+
+          unzip -q -o "$SKIA_ARCHIVE" -d "$SKIA_ROOT"
+
+          SKIA_LIBRARY_DIR="$SKIA_ROOT/out/$SKIA_CONFIG"
+          SKIA_LIBRARY="$SKIA_LIBRARY_DIR/skia.lib"
+
+          if [ ! -f "$SKIA_LIBRARY" ]; then
+            echo "::error::Skia library not found: $SKIA_LIBRARY"
+            echo "Searching for available skia.lib files..."
+            find "$SKIA_ROOT" -iname "skia.lib" -print
+            exit 1
+          fi
+
+          # Convert paths to Windows format for CMake.
+          echo "SKIA_DIR=$(cygpath -m "$SKIA_ROOT")" >> "$GITHUB_ENV"
+          echo "SKIA_LIBRARY_DIR=$(cygpath -m "$SKIA_LIBRARY_DIR")" >> "$GITHUB_ENV"
+          echo "SKIA_LIBRARY=$(cygpath -m "$SKIA_LIBRARY")" >> "$GITHUB_ENV"
+
+          echo "Skia directory: $SKIA_ROOT"
+          echo "Skia library: $SKIA_LIBRARY"
+
+      - name: Configure CMake - GUI
+        if: matrix.ui == 'gui'
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-            -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" \
             -DLAF_BACKEND=skia \
             -DSKIA_DIR="$SKIA_DIR" \
-            -DSKIA_LIBRARY_DIR="$SKIA_DIR" \
-            -DENABLE_UI=ON \
-            -DASEprite_AUTO_UPDATE=OFF
+            -DSKIA_LIBRARY_DIR="$SKIA_LIBRARY_DIR" \
+            -DSKIA_LIBRARY="$SKIA_LIBRARY"
 
-      - name: Configure CMake (CLI)
+      - name: Configure CMake - CLI
         if: matrix.ui == 'cli'
         shell: bash
         run: |
-          cmake -G Ninja \
-            -S . \
-            -B build \
+          cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-            -DCMAKE_INSTALL_PREFIX="$PWD/install" \
-            -DENABLE_UI=OFF
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" \
+            -DLAF_BACKEND=none
 
-      - name: Build with Ninja
+      - name: Build Aseprite
         shell: bash
-        run: ninja -C build
+        run: |
+          cmake --build build --target aseprite --parallel 2
 
-      - name: Install to staging directory
+      - name: Install Aseprite
         shell: bash
-        run: cmake --install build
+        run: |
+          cmake --install build
 
-      - name: Package artifact as zip
+      - name: Check build output
         shell: bash
         run: |
           set -e
 
-          ARTIFACT_NAME="Aseprite-windows-x64-${{ matrix.ui }}"
+          if [ ! -d install ]; then
+            echo "::error::Install directory was not created"
+            exit 1
+          fi
+
+          find install -maxdepth 3 -type f
+
+      - name: Package ZIP
+        shell: bash
+        run: |
+          set -e
+
+          ARTIFACT="Aseprite-windows-x64-${{ matrix.ui }}"
 
           cd install
-          zip -r "../${ARTIFACT_NAME}.zip" .
+          zip -r "../${ARTIFACT}.zip" .
           cd ..
 
-          ls -lh "${ARTIFACT_NAME}.zip"
+          ls -lh "${ARTIFACT}.zip"
 
-      - name: Upload artifact
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: Aseprite-windows-x64-${{ matrix.ui }}
           path: Aseprite-windows-x64-${{ matrix.ui }}.zip
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Create/Update GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+  release:
+    name: Create GitHub Release
+    needs: windows
+    runs-on: ubuntu-latest
+
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: List release files
+        run: |
+          ls -lah release-files
+          test -n "$(find release-files -name '*.zip' -print -quit)"
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: Aseprite-windows-x64-${{ matrix.ui }}.zip
+          files: release-files/*.zip
           draft: false
           prerelease: false
